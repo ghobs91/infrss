@@ -151,7 +151,7 @@ services:
     image: kong:2.8.1
     container_name: supabase-kong
     restart: unless-stopped
-    mem_limit: ${KONG_MEMORY_LIMIT:-768m}
+    mem_limit: ${KONG_MEMORY_LIMIT:-512m}
     ports:
       - 127.0.0.1:18000:8000/tcp
       - 127.0.0.1:8443:8443/tcp
@@ -170,6 +170,9 @@ services:
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
+      # Supabase's declarative config costs ~95m per nginx worker; auto spawns
+      # one per core and exceeds the container memory cap.
+      KONG_NGINX_WORKER_PROCESSES: "2"
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-supabase}

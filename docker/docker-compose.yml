@@ -60,10 +60,12 @@ services:
   rest:
     mem_limit: ${REST_MEMORY_LIMIT:-256m}
 
-  # Kong runs ~500m with the Supabase route config; leave headroom for request
-  # spikes so its workers are not OOM-killed.
+  # Each Kong nginx worker carries a copy of the Supabase declarative config
+  # (~95m RSS). Cap workers at 2 instead of auto (8 on an 8-core Docker VM).
   kong:
-    mem_limit: ${KONG_MEMORY_LIMIT:-768m}
+    mem_limit: ${KONG_MEMORY_LIMIT:-512m}
+    environment:
+      KONG_NGINX_WORKER_PROCESSES: "2"
 
   supavisor:
     mem_limit: ${SUPAVISOR_MEMORY_LIMIT:-512m}
