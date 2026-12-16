@@ -10,7 +10,7 @@ from taskiq.schedule_sources import LabelScheduleSource
 from taskiq_redis import ListRedisScheduleSource, RedisAsyncResultBackend, RedisStreamBroker
 
 from app.core.config import get_settings
-from app.core.constants import TASKIQ_METRICS_DIR
+from app.core.constants import TASK_STREAM_MAXLEN, TASKIQ_METRICS_DIR
 from app.core.logging_config import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -37,9 +37,13 @@ else:
 
     # Create RedisStreamBroker
     # This uses Redis Streams for reliable at-least-once delivery with acknowledgements
+    # maxlen bounds the stream: completed entries are never deleted by the broker, so
+    # without a cap the stream grows for the lifetime of the deployment.
     broker = RedisStreamBroker(
         url=settings.REDIS_URL,
         queue_name="taskiq_tasks",
+        maxlen=TASK_STREAM_MAXLEN,
+        approximate=True,
     ).with_result_backend(result_backend)
 
     # PrometheusMiddleware does a non-atomic exists()/mkdir() on its multiprocess metrics dir.

@@ -5,12 +5,9 @@ from typing import TypedDict
 import aiohttp
 import structlog
 
-from app.core import redis_cache
 from app.core.constants import (
     BROWSER_USER_AGENT,
     DEFAULT_RSS_TIMEOUT,
-    FEED_CACHE_TTL,
-    FEED_CONTENT_CACHE_PREFIX,
     HTTP_CLIENT_POOL_LIMITS,
 )
 from app.core.custom_exceptions import ValidationError
@@ -19,8 +16,9 @@ from app.utils.urls import transform_rsshub_url
 
 logger = structlog.get_logger(__name__)
 
-# 50MB limit for feed content
-MAX_FEED_SIZE_BYTES = 50 * 1024 * 1024
+# 10MB limit for feed content; feeds are streamed and aborted past this point.
+MAX_FEED_SIZE_BYTES = 10 * 1024 * 1024
+FEED_READ_CHUNK_SIZE = 64 * 1024
 
 _session: aiohttp.ClientSession | None = None
 _session_loop: asyncio.AbstractEventLoop | None = None
@@ -76,11 +74,22 @@ def _is_feed_content_type(content_type: str) -> bool:
     return "application/rss+xml" in ct or "application/atom+xml" in ct or "application/xml" in ct or "text/xml" in ct
 
 
-async def _process_response(
-    response: aiohttp.ClientResponse,
-    cache_key: str,
-) -> FetchResult:
-    """Process HTTP response into uniform FetchResult and cache if valid."""
+class _BodyTooLargeError(Exception):
+    """Raised when a streamed response exceeds the configured byte cap."""
+
+
+async def _read_body_limited(response: aiohttp.ClientResponse, max_bytes: int) -> bytes:
+    """Stream a response body into memory, aborting as soon as it exceeds max_bytes."""
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(FEED_READ_CHUNK_SIZE):
+        if len(body) + len(chunk) > max_bytes:
+            raise _BodyTooLargeError
+        body.extend(chunk)
+    return bytes(body)
+
+
+async def _process_response(response: aiohttp.ClientResponse) -> FetchResult:
+    """Process an HTTP response into a uniform FetchResult using a bounded stream read."""
     # Handle 304 Not Modified
     if response.status == 304:
         return {
@@ -105,21 +114,20 @@ async def _process_response(
     except ValueError:
         pass
 
-    # Read content
+    # Stream content with a hard cap instead of response.read(), which buffers the
+    # entire body before the size check can run.
     try:
-        # aiohttp reads entire body into memory
-        content_bytes = await response.read()
-
-        if len(content_bytes) > MAX_FEED_SIZE_BYTES:
-            return _build_error_result(413, f"Feed content too large ({len(content_bytes)} bytes)")
+        content_bytes = await _read_body_limited(response, MAX_FEED_SIZE_BYTES)
 
         # Try to decode
-        encoding = response.get_encoding()
+        encoding = response.charset or "utf-8"
         try:
             content = content_bytes.decode(encoding)
         except Exception:
             content = content_bytes.decode("utf-8", errors="replace")
 
+    except _BodyTooLargeError:
+        return _build_error_result(413, f"Feed content too large (> {MAX_FEED_SIZE_BYTES} bytes)")
     except aiohttp.ClientPayloadError as e:
         return _build_error_result(502, f"Payload error: {e}")
     except Exception as e:
@@ -151,11 +159,6 @@ async def _process_response(
         "permanent_redirect": permanent_redirect,
     }
 
-    # Cache successful results (only if not conditional? or always?)
-    # If we cache, we should cache the whole result including headers
-    if response.status == 200:
-        await redis_cache.set(cache_key, result, ttl_seconds=FEED_CACHE_TTL)
-
     return result
 
 
@@ -166,17 +169,11 @@ async def fetch_feed_content(
     timeout: int = DEFAULT_RSS_TIMEOUT,
     if_modified_since_timestamp: int | None = None,
 ) -> FetchResult:
-    """Fetch feed content with conditional headers, caching, and delta support."""
+    """Fetch feed content with conditional headers and delta support.
 
-    # Cache is only consulted on a "fresh" fetch (no etag/last_modified). A refresh
-    # always hits the server so conditional headers can pick up updates.
-    cache_key = f"{FEED_CONTENT_CACHE_PREFIX}{url}"
-
-    if not etag and not last_modified:
-        cached = await redis_cache.get(cache_key)
-        if cached:
-            logger.info("Feed fetch cache hit", url=url)
-            return cached
+    Refresh responses are not cached in Redis: feed bodies can be multi-megabyte and
+    retaining them in memory is worse than reusing HTTP validators (ETag/Last-Modified).
+    """
 
     # RSSHub Proxy Replacement
     url = transform_rsshub_url(url)
@@ -214,8 +211,8 @@ async def fetch_feed_content(
                     async with session.get(
                         url, headers=retry_headers, allow_redirects=True, timeout=timeout_config
                     ) as retry_response:
-                        return await _process_response(retry_response, cache_key)
-                return await _process_response(response, cache_key)
+                        return await _process_response(retry_response)
+                return await _process_response(response)
         except aiohttp.ClientSSLError as ssl_err:
             logger.warning(
                 "TLS verification failed, falling back to unverified TLS for legacy blog",
@@ -225,7 +222,7 @@ async def fetch_feed_content(
             async with session.get(
                 url, headers=headers, allow_redirects=True, timeout=timeout_config, ssl=False
             ) as response:
-                return await _process_response(response, cache_key)
+                return await _process_response(response)
 
     except (asyncio.TimeoutError, aiohttp.ClientError) as e:
         # Network errors

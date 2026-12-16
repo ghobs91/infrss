@@ -1,13 +1,14 @@
 """CRUD operations for catalog feeds."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, urlunparse
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import CATALOG_VERIFY_INTERVAL_MINUTES
 from app.models.catalog import CatalogFeed
 from app.models.enums import VerificationStatus
 from app.typing.catalog import CatalogFeedCreate, GatekeeperResult
@@ -48,20 +49,39 @@ async def get_catalog_feed_by_id(db: AsyncSession, *, feed_id: UUID) -> CatalogF
     return result.scalars().first()
 
 
-async def get_catalog_feeds_due(db: AsyncSession, *, limit: int = 100) -> list[CatalogFeed]:
-    """List catalog feeds due for verification, oldest due first.
+async def claim_catalog_feeds_due(
+    db: AsyncSession,
+    *,
+    limit: int = 100,
+    lease_minutes: int = CATALOG_VERIFY_INTERVAL_MINUTES,
+) -> list[UUID]:
+    """Claim catalog feeds due for verification, oldest due first.
 
-    Rejected aggregators are terminal and skipped; quarantined feeds are retried only once
-    their (long) ``next_poll_at`` elapses.
+    Verification is dispatched on a fixed interval, so a verification that outlives the
+    window used to be re-dispatched by the next tick. Pushing ``next_poll_at`` forward in
+    the selecting statement makes the claim atomic; ``verify_catalog_feed`` overwrites it
+    with the real backoff once the attempt finishes.
     """
     now = datetime.now(timezone.utc)
-    stmt = (
-        select(CatalogFeed)
+    lease_until = now + timedelta(minutes=lease_minutes)
+
+    claimable = (
+        select(CatalogFeed.id)
         .where(CatalogFeed.next_poll_at <= now)
         .where(CatalogFeed.verification_status != VerificationStatus.REJECTED_AGGREGATOR)
         .order_by(CatalogFeed.next_poll_at.asc())
         .limit(limit)
+        .with_for_update(skip_locked=True)
+        .subquery()
     )
+
+    stmt = (
+        update(CatalogFeed)
+        .where(CatalogFeed.id.in_(select(claimable.c.id)))
+        .values(next_poll_at=lease_until)
+        .returning(CatalogFeed.id)
+    )
+
     result = await db.execute(stmt)
     return list(result.scalars().all())
 

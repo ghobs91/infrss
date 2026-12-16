@@ -16,6 +16,7 @@ import structlog
 from sqlalchemy import desc, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import FEED_REFRESH_LEASE_MINUTES
 from app.models.article import FeedArticle
 from app.models.feed import Feed, FeedCategory
 from app.typing.feeds import FeedBase
@@ -174,6 +175,48 @@ async def get_feeds_for_worker(db: AsyncSession, *, limit: int = 100) -> list[Fe
         .limit(limit)
         .with_for_update(skip_locked=True)  # Concurrency safety
     )
+
+    result = await db.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def claim_feeds_for_worker(
+    db: AsyncSession,
+    *,
+    limit: int = 100,
+    lease_minutes: int = FEED_REFRESH_LEASE_MINUTES,
+) -> list[UUID]:
+    """
+    Atomically select due feeds and lease them for dispatch.
+
+    The scheduler used to read the due feeds and enqueue a task per feed without
+    reserving anything, so every tick re-enqueued feeds whose refresh was still queued or
+    in flight. Any refresh slower than the schedule period therefore multiplied into
+    duplicate fetches and an ever-growing Redis stream backlog.
+
+    Leasing moves ``next_fetch_at`` forward in the same statement that selects the rows,
+    so a concurrent or duplicate tick cannot see them. ``refresh_feed`` overwrites
+    ``next_fetch_at`` with the adaptive interval once the fetch finishes; the lease only
+    matters if a task is lost, where the feed simply becomes due again after it expires.
+
+    Returns:
+        Ids of the feeds this caller now owns.
+    """
+    now = datetime.now(timezone.utc)
+    lease_until = now + timedelta(minutes=lease_minutes)
+
+    claimable = (
+        select(Feed.id)
+        .where(Feed.next_fetch_at <= now)
+        .where(Feed.subscriber_count > 0)  # Don't refresh ghost feeds
+        .where(~Feed.url.like("newsletter://%"))  # Exclude virtual newsletter feeds
+        .order_by(Feed.subscriber_count.desc())  # Prioritize popular feeds
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+        .subquery()
+    )
+
+    stmt = update(Feed).where(Feed.id.in_(select(claimable.c.id))).values(next_fetch_at=lease_until).returning(Feed.id)
 
     result = await db.execute(stmt)
     return list(result.scalars().all())

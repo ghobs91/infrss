@@ -6,7 +6,7 @@ from uuid import UUID
 import structlog
 
 from app.core.constants import MAX_FEEDS_BATCH_SIZE
-from app.crud.feed.core import get_feeds_for_worker
+from app.crud.feed.core import claim_feeds_for_worker
 from app.services.feeds.service import refresh_feed
 from app.workers.common import worker_db_factory
 
@@ -26,11 +26,14 @@ async def refresh_single_feed(feed_id: UUID) -> None:
 
 
 async def schedule_all_feeds() -> None:
-    """Identify stale feeds and dispatch refresh tasks."""
-    # 1. Surgical DB Query
+    """Identify stale feeds and dispatch refresh tasks.
+
+    Feeds are leased (next_fetch_at pushed forward) in the same transaction that selects
+    them, so a refresh that outlives the schedule period cannot be enqueued twice.
+    """
+    # 1. Claim due feeds so concurrent ticks cannot dispatch them again
     async with worker_db_factory() as db:
-        feeds = await get_feeds_for_worker(db, limit=MAX_FEEDS_BATCH_SIZE)
-        feed_ids = [feed.id for feed in feeds]
+        feed_ids = await claim_feeds_for_worker(db, limit=MAX_FEEDS_BATCH_SIZE)
 
     if not feed_ids:
         logger.info("No feeds to refresh")

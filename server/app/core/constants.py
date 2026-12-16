@@ -182,6 +182,14 @@ MAX_PAGE_SIZE = 100  # Maximum items to return in a single page for list endpoin
 # a larger cap than the default list endpoints.
 CATALOG_SOURCES_MAX_LIMIT = 1000
 MAX_FEEDS_BATCH_SIZE = 1000  # Maximum feeds to process in a single batch
+ARTICLE_INGEST_BATCH_SIZE = 100  # Rows per bulk insert when ingesting parsed feed articles
+# A dispatched refresh leases its feed by pushing next_fetch_at this far out. The lease is
+# replaced by the adaptive interval when the fetch completes; it only expires on its own if
+# a task is lost, which is what keeps a feed from being dispatched twice.
+FEED_REFRESH_LEASE_MINUTES = 15
+# Hard cap on the Redis task stream. Completed entries are never removed otherwise, so an
+# unbounded stream grows until the broker runs out of memory.
+TASK_STREAM_MAXLEN = 50_000
 MAX_FOLLOW_CHECK_ITEMS = 20  # Maximum feed URLs / IDs accepted by the follow-status check
 
 # String Length Limits
@@ -194,7 +202,6 @@ MAX_FOLDER_NAME_LENGTH = 255
 MAX_TAG_NAME_LENGTH = 50
 
 # Cache Keys
-FEED_CONTENT_CACHE_PREFIX = "feed_content:"
 USER_CACHE_PREFIX = "user:"
 ARTICLE_CACHE_PREFIX = "article:"
 
@@ -202,7 +209,6 @@ ARTICLE_CACHE_PREFIX = "article:"
 ARTICLE_LIST_CACHE_TTL = 300  # 5 minutes for article lists
 AI_CACHE_TTL = 86400  # 24 hours for AI results
 OPML_TASK_CACHE_TTL = 86400  # 24 hours for OPML import tasks
-FEED_CACHE_TTL = 300  # 5 minutes for fetched feed content, to avoid hammering feeds
 
 # User Agent — realistic modern Chrome UA to avoid 403 blocks from bot detection
 BROWSER_USER_AGENT = (
@@ -251,6 +257,8 @@ MIN_ARTICLES_PER_FEED = 50  # Keep at least 50 newest articles per feed
 MIN_CONTENT_LENGTH = 1500  # Minimum visible-text length to consider content complete
 AUTO_EXTRACT_ON_FETCH = True  # Extract content automatically when fetching articles. TODO: This should be user-specific
 CONTENT_EXTRACTION_TIMEOUT = 5  # seconds - timeout for fetching and extracting content
+CONTENT_EXTRACTION_MAX_CONCURRENCY = 4  # Concurrent page extractions per process
+MAX_EXTRACTED_PAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5MB cap for article HTML downloads
 # Extracted text must beat the feed's own content by this factor to be worth storing; a scrape
 # that returns no more than the feed already gave us is noise (paywall stub, cookie wall).
 EXTRACTION_MIN_GAIN_RATIO = 1.2

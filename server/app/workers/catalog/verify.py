@@ -5,7 +5,7 @@ from uuid import UUID
 import structlog
 
 from app.core.constants import CATALOG_VERIFY_BATCH_SIZE
-from app.crud.catalog.feeds import get_catalog_feeds_due
+from app.crud.catalog.feeds import claim_catalog_feeds_due
 from app.services.catalog.verification import verify_catalog_feed
 from app.workers.common import worker_db_factory
 
@@ -20,8 +20,7 @@ async def verify_single_catalog_feed(catalog_feed_id: UUID) -> None:
 async def schedule_catalog_verifications() -> None:
     """Dispatch verification tasks for catalog feeds whose next poll is due."""
     async with worker_db_factory() as db:
-        due = await get_catalog_feeds_due(db, limit=CATALOG_VERIFY_BATCH_SIZE)
-        feed_ids = [feed.id for feed in due]
+        feed_ids = await claim_catalog_feeds_due(db, limit=CATALOG_VERIFY_BATCH_SIZE)
 
     if not feed_ids:
         logger.info("No catalog feeds due for verification")

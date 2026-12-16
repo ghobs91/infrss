@@ -22,6 +22,7 @@ from dateutil import parser as date_parser
 from app.core.constants import ALLOWED_ATTRIBUTES, ALLOWED_TAGS
 from app.typing.entries import ArticleCreate
 from app.typing.feeds import ParsedFeed
+from app.utils.hashing import hash_headline_pairs
 from app.utils.text import clean_html_text
 
 logger = structlog.get_logger(__name__)
@@ -288,6 +289,43 @@ def parse_feed_content(content: str, url: str) -> ParsedFeed:
     )
 
     return parsed_feed
+
+
+def calculate_feed_headline_hash(content: str) -> str | None:
+    """Headline fingerprint of raw feed content, without extracting articles.
+
+    ``calculate_feed_content_hash(parsed.articles)`` needs the fully parsed feed, but
+    building those ``ArticleCreate`` objects is where nearly all refresh CPU goes: every
+    entry's HTML is run through nh3 plus BeautifulSoup and every link/image URL is
+    resolved. This version only pulls title and link out of the raw entries, and skips
+    anything the full parse would have dropped (``_extract_article_data`` returns None for
+    entries without a link), so the digest is identical while skipping that work.
+
+    Returns:
+        The same digest ``calculate_feed_content_hash`` would produce, or None when the
+        content cannot be fingerprinted safely (JSON feeds take a different code path).
+    """
+    if isinstance(content, bytes):
+        content = content.decode("utf-8", errors="ignore")
+    stripped = content.strip()
+    if stripped.startswith("{"):
+        return None
+
+    # sanitize_html must match parse_feed_content, otherwise a title containing markup
+    # would normalise differently and the digests would disagree.
+    parsed = feedparser.parse(stripped, sanitize_html=True)
+
+    pairs: list[tuple[str, str]] = []
+    for entry in parsed.entries:
+        link = _extract_link(entry)
+        if not link:
+            continue
+        title = html.unescape(clean_html_text(entry.get("title", "Untitled Article"))[:500])
+        pairs.append((title, link))
+        if len(pairs) >= 10:
+            break
+
+    return hash_headline_pairs(pairs)
 
 
 # ==============================================================================

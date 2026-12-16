@@ -4,7 +4,7 @@ Orchestrates fetching, parsing, and database persistence.
 Follows the 'Surgical Session' pattern: DB -> IO -> DB.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -193,6 +193,22 @@ async def add_feed(
     return sub, created
 
 
+async def _mark_feed_unchanged(
+    session_factory: SessionFactory,
+    *,
+    feed_id: UUID,
+    headers: Mapping[str, str],
+) -> None:
+    """Record a successful fetch that produced no new content.
+
+    Used by both the 304 path and the content-hash paths: the fetch succeeded, so the
+    error counter resets and the next fetch is scheduled from the HTTP cache hints.
+    """
+    async with session_factory() as db:
+        if feed := await feed_crud.get_feed_by_id(db, feed_id=feed_id):
+            await update_feed_after_fetch(db, feed=feed, success=True, ttl=parse_ttl_from_headers(headers))
+
+
 async def refresh_feed(session_factory: SessionFactory, feed_id: UUID) -> None:
     """
     Refreshes a feed's content.
@@ -225,10 +241,15 @@ async def refresh_feed(session_factory: SessionFactory, feed_id: UUID) -> None:
     # Case: 304 Not Modified
     if fetch_result["status_code"] == 304:
         logger.info("Feed not modified", feed_id=feed_id)
-        async with session_factory() as db:
-            if feed := await feed_crud.get_feed_by_id(db, feed_id=feed_id):
-                ttl = parse_ttl_from_headers(fetch_result["headers"])
-                await update_feed_after_fetch(db, feed=feed, success=True, ttl=ttl)
+        await _mark_feed_unchanged(session_factory, feed_id=feed_id, headers=fetch_result["headers"])
+        return
+
+    # Cheap headline check: identical digest to the post-parse hash, but without the
+    # per-entry nh3 + BeautifulSoup sanitation that dominates refresh CPU.
+    headline_hash = parsing.calculate_feed_headline_hash(fetch_result["content"] or "")
+    if headline_hash is not None and headline_hash == current_hash:
+        logger.info("Feed content unchanged (headline hash match)", feed_id=feed_id)
+        await _mark_feed_unchanged(session_factory, feed_id=feed_id, headers=fetch_result["headers"])
         return
 
     # Parse Content
@@ -245,10 +266,7 @@ async def refresh_feed(session_factory: SessionFactory, feed_id: UUID) -> None:
     new_hash = calculate_feed_content_hash(parsed.articles)
     if new_hash == current_hash:
         logger.info("Feed content unchanged (hash match)", feed_id=feed_id)
-        async with session_factory() as db:
-            if feed := await feed_crud.get_feed_by_id(db, feed_id=feed_id):
-                ttl = parse_ttl_from_headers(fetch_result["headers"])
-                await update_feed_after_fetch(db, feed=feed, success=True, ttl=ttl)
+        await _mark_feed_unchanged(session_factory, feed_id=feed_id, headers=fetch_result["headers"])
         return
 
     # Update Feed Data
