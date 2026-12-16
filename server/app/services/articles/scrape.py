@@ -21,12 +21,27 @@ from trafilatura.settings import DEFAULT_CONFIG
 from app.core.constants import (
     ALLOWED_ATTRIBUTES,
     ALLOWED_TAGS,
+    CONTENT_EXTRACTION_MAX_CONCURRENCY,
     CONTENT_EXTRACTION_TIMEOUT,
+    MAX_EXTRACTED_PAGE_SIZE_BYTES,
 )
 from app.services.feeds import fetching
 from app.utils.urls import urls_match
 
 logger = structlog.get_logger(__name__)
+
+_extraction_semaphores: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_extraction_semaphore() -> asyncio.Semaphore:
+    """Return the extraction concurrency semaphore for the current event loop."""
+    loop_id = id(asyncio.get_running_loop())
+    semaphore = _extraction_semaphores.get(loop_id)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(CONTENT_EXTRACTION_MAX_CONCURRENCY)
+        _extraction_semaphores[loop_id] = semaphore
+    return semaphore
+
 
 # ==============================================================================
 # CONFIGURATION
@@ -180,11 +195,20 @@ async def extract_full_content(
     """
     start_time = time.perf_counter()
     config = _get_trafilatura_config()
+    semaphore = _get_extraction_semaphore()
+    acquired = False
 
     try:
+        await asyncio.wait_for(semaphore.acquire(), timeout=CONTENT_EXTRACTION_TIMEOUT)
+        acquired = True
+
         # 1. Fetch via the SSRF-guarded client, then extract (blocking, in a thread)
         downloaded = await asyncio.wait_for(
-            fetching.fetch_page_html(url, timeout=CONTENT_EXTRACTION_TIMEOUT),
+            fetching.fetch_page_html(
+                url,
+                timeout=CONTENT_EXTRACTION_TIMEOUT,
+                max_bytes=MAX_EXTRACTED_PAGE_SIZE_BYTES,
+            ),
             timeout=CONTENT_EXTRACTION_TIMEOUT,
         )
         if not downloaded:
@@ -241,3 +265,6 @@ async def extract_full_content(
     except Exception as e:
         logger.error("Extraction failed", url=url, error=str(e))
         return None, "Unexpected error during extraction"
+    finally:
+        if acquired:
+            semaphore.release()

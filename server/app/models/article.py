@@ -5,14 +5,16 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as SQLUUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 from sqlalchemy.sql import func
 
 from app.db.base_class import Base
@@ -28,8 +30,9 @@ class ArticleContent(Base):
     content_hash = Column(String(64), nullable=False, unique=True, index=True)
     title = Column(Text, nullable=False)
     link = Column(Text, nullable=True)
-    description = Column(Text, nullable=True)
-    content = Column(Text, nullable=True)
+    # Large body fields are deferred so list queries do not transfer them unless needed.
+    description = deferred(Column(Text, nullable=True), group="content_details")
+    content = deferred(Column(Text, nullable=True), group="content_details")
     author = Column(Text, nullable=True)
     image_url = Column(Text, nullable=True)
     tags = Column(ARRAY(Text), nullable=True)
@@ -37,7 +40,7 @@ class ArticleContent(Base):
 
     # Full text scraped from `link` when the feed only supplied a teaser. Keyed by content_hash
     # (the article URL), so one scrape serves every user who opens the same article.
-    extracted_content = Column(Text, nullable=True)
+    extracted_content = deferred(Column(Text, nullable=True), group="content_details")
     # When extraction last ran — set even when it produced nothing usable, so a failed or
     # paywalled article isn't re-scraped on every open.
     extracted_at = Column(DateTime(timezone=True), nullable=True)
@@ -123,7 +126,17 @@ class UserEntry(Base):
     content = relationship("ArticleContent", back_populates="user_entries")
     feed_article = relationship("FeedArticle", back_populates="user_entries")
 
-    __table_args__ = (UniqueConstraint("user_id", "content_id", name="uq_user_entry_content"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "content_id", name="uq_user_entry_content"),
+        # Covers the feed_article_id FK, which has no index: read-state lookups by
+        # article id and ON DELETE CASCADE cleanup both scanned all user_entries.
+        Index(
+            "idx_user_entries_user_article",
+            "user_id",
+            "feed_article_id",
+            postgresql_where=text("feed_article_id IS NOT NULL"),
+        ),
+    )
 
 
 class ArticleLaymanSummary(Base):

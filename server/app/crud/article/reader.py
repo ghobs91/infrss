@@ -8,9 +8,10 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import Load, selectinload
 
 from app.core.constants import DEFAULT_CURSOR_LIMIT, MAX_CURSOR_LIMIT
+from app.crud.article.read_state import read_article_ids_subquery, read_content_ids_subquery
 from app.models.article import ArticleContent, FeedArticle, UserEntry
 from app.models.feed import Feed, FeedSubscription
 from app.typing.entries import EntryDetail, EntryListItem
@@ -333,8 +334,12 @@ async def get_articles(
                 )
             )
         else:
+            # Unread = after the read cutoff and absent from the user's read set.
+            # Expressed as ``NOT IN`` subqueries (not a join predicate) so PG can walk
+            # the published_at index instead of scanning + sorting the whole table.
             query = query.where(
-                or_(~UserEntry.is_read, UserEntry.is_read.is_(None)),
+                FeedArticle.id.not_in(read_article_ids_subquery(user_id)),
+                FeedArticle.content_id.not_in(read_content_ids_subquery(user_id)),
                 or_(
                     FeedSubscription.last_read_cutoff.is_(None),
                     FeedArticle.published_at > FeedSubscription.last_read_cutoff,
@@ -448,6 +453,7 @@ async def get_clipped_article_by_id(
     """Get single clipped article by ID (UserEntry ID)."""
     stmt = (
         select(ArticleContent, UserEntry)
+        .options(Load(ArticleContent).undefer_group("content_details"))
         .join(
             UserEntry,
             and_(

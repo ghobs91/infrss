@@ -1,11 +1,14 @@
 """Central module for ingesting articles - handles bulk creation and content deduplication."""
 
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer_group
 
+from app.core.constants import ARTICLE_INGEST_BATCH_SIZE
 from app.models.article import ArticleContent, FeedArticle
 from app.typing.entries import ArticleCreate
 from app.utils.hashing import get_content_hash, get_guid_hash
@@ -19,7 +22,6 @@ async def create_articles_batch(db: AsyncSession, *, articles_data: list[Article
     current_time = datetime.now(timezone.utc)
 
     content_mappings = []
-    link_to_article: dict[str, ArticleCreate] = {}
     all_articles_by_link: dict[str, list[ArticleCreate]] = {}
 
     for article_in in articles_data:
@@ -27,9 +29,6 @@ async def create_articles_batch(db: AsyncSession, *, articles_data: list[Article
 
         if link_str not in all_articles_by_link:
             all_articles_by_link[link_str] = []
-        all_articles_by_link[link_str].append(article_in)
-
-        if link_str not in link_to_article:
             content_mappings.append(
                 {
                     "title": article_in.title,
@@ -42,29 +41,31 @@ async def create_articles_batch(db: AsyncSession, *, articles_data: list[Article
                     "tags": article_in.tags,
                 }
             )
-            link_to_article[link_str] = article_in
+        all_articles_by_link[link_str].append(article_in)
 
-    content_insert_stmt = pg_insert(ArticleContent).values(content_mappings)
-    content_insert_stmt = content_insert_stmt.on_conflict_do_nothing(index_elements=["content_hash"]).returning(
-        ArticleContent.id, ArticleContent.link
-    )
-
-    content_result = await db.execute(content_insert_stmt)
-    content_rows = content_result.fetchall()
-
-    returned_links = {row.link for row in content_rows}
-    missing_links = [link for link in link_to_article if link not in returned_links]
-
-    if missing_links:
-        existing_content_result = await db.execute(
-            select(ArticleContent.id, ArticleContent.link).where(ArticleContent.link.in_(missing_links))
+    link_to_content_id: dict[str, UUID] = {}
+    for start in range(0, len(content_mappings), ARTICLE_INGEST_BATCH_SIZE):
+        content_chunk = content_mappings[start : start + ARTICLE_INGEST_BATCH_SIZE]
+        content_insert_stmt = pg_insert(ArticleContent).values(content_chunk)
+        content_insert_stmt = content_insert_stmt.on_conflict_do_nothing(index_elements=["content_hash"]).returning(
+            ArticleContent.id, ArticleContent.link
         )
-        existing_rows = existing_content_result.fetchall()
-        content_rows = list(content_rows) + list(existing_rows)
+
+        content_result = await db.execute(content_insert_stmt)
+        content_rows = list(content_result.fetchall())
+
+        returned_links = {row.link for row in content_rows}
+        missing_links = [mapping["link"] for mapping in content_chunk if mapping["link"] not in returned_links]
+
+        if missing_links:
+            existing_content_result = await db.execute(
+                select(ArticleContent.id, ArticleContent.link).where(ArticleContent.link.in_(missing_links))
+            )
+            content_rows.extend(existing_content_result.fetchall())
+
+        link_to_content_id.update({row.link: row.id for row in content_rows})
 
     await db.flush()
-
-    link_to_content_id = {row.link: row.id for row in content_rows}
 
     article_mappings = []
     for link_str, articles_list in all_articles_by_link.items():
@@ -84,32 +85,33 @@ async def create_articles_batch(db: AsyncSession, *, articles_data: list[Article
     if not article_mappings:
         return []
 
-    article_insert_stmt = pg_insert(FeedArticle).values(article_mappings)
-    article_returning_stmt = article_insert_stmt.on_conflict_do_nothing(
-        index_elements=["feed_id", "guid_hash"]
-    ).returning(
-        FeedArticle.id,
-        FeedArticle.feed_id,
-        FeedArticle.guid_hash,
-        FeedArticle.content_id,
-        FeedArticle.published_at,
-        FeedArticle.created_at,
-    )
-
-    result = await db.execute(article_returning_stmt)
-    newly_inserted_articles_data = result.fetchall()
-
     created_articles_list = []
-    for article_data_tuple in newly_inserted_articles_data:
-        temp_article = FeedArticle(
-            id=article_data_tuple[0],
-            feed_id=article_data_tuple[1],
-            guid_hash=article_data_tuple[2],
-            content_id=article_data_tuple[3],
-            published_at=article_data_tuple[4],
-            created_at=article_data_tuple[5],
+    for start in range(0, len(article_mappings), ARTICLE_INGEST_BATCH_SIZE):
+        article_chunk = article_mappings[start : start + ARTICLE_INGEST_BATCH_SIZE]
+        article_insert_stmt = pg_insert(FeedArticle).values(article_chunk)
+        article_returning_stmt = article_insert_stmt.on_conflict_do_nothing(
+            index_elements=["feed_id", "guid_hash"]
+        ).returning(
+            FeedArticle.id,
+            FeedArticle.feed_id,
+            FeedArticle.guid_hash,
+            FeedArticle.content_id,
+            FeedArticle.published_at,
+            FeedArticle.created_at,
         )
-        created_articles_list.append(temp_article)
+
+        result = await db.execute(article_returning_stmt)
+        for article_data_tuple in result.fetchall():
+            created_articles_list.append(
+                FeedArticle(
+                    id=article_data_tuple[0],
+                    feed_id=article_data_tuple[1],
+                    guid_hash=article_data_tuple[2],
+                    content_id=article_data_tuple[3],
+                    published_at=article_data_tuple[4],
+                    created_at=article_data_tuple[5],
+                )
+            )
 
     await db.flush()
 
@@ -155,7 +157,12 @@ async def upsert_article_content(
             set_={"content_hash": stmt.excluded.content_hash},
         )
 
-    stmt = stmt.returning(ArticleContent)
+    stmt = stmt.returning(ArticleContent.id)
     result = await db.execute(stmt)
+    content_id = result.scalar_one()
     await db.flush()
-    return result.scalar_one()
+
+    loaded_result = await db.execute(
+        select(ArticleContent).options(undefer_group("content_details")).where(ArticleContent.id == content_id)
+    )
+    return loaded_result.scalar_one()

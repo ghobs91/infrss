@@ -110,7 +110,7 @@ async def update_article_status(
         user_entry_result = await db.execute(
             select(UserEntry)
             .options(
-                selectinload(UserEntry.content).undefer(ArticleContent.description).undefer(ArticleContent.content),
+                selectinload(UserEntry.content).undefer_group("content_details"),
             )
             .filter(UserEntry.id == article_id, UserEntry.user_id == user_id)
         )
@@ -147,7 +147,7 @@ async def update_article_status(
         feed_article_result = await db.execute(
             select(FeedArticle)
             .options(
-                selectinload(FeedArticle.content).undefer(ArticleContent.description).undefer(ArticleContent.content),
+                selectinload(FeedArticle.content).undefer_group("content_details"),
                 selectinload(FeedArticle.feed),
             )
             .filter(FeedArticle.id == article_id)

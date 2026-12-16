@@ -8,6 +8,7 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer_group
 
 from app.models.article import ArticleContent, UserEntry
 from app.models.user import Profile
@@ -397,7 +398,10 @@ class TestClippedArticleMetadata:
     async def _get_content(db_session: AsyncSession, url: str) -> ArticleContent:
         """Load the stored content row for a clipped URL, bypassing the identity map."""
         result = await db_session.execute(
-            select(ArticleContent).where(ArticleContent.link == url).execution_options(populate_existing=True)
+            select(ArticleContent)
+            .options(undefer_group("content_details"))
+            .where(ArticleContent.link == url)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one()
 

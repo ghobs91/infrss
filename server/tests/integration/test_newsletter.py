@@ -4,6 +4,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer_group
 
 from app.core.config import get_settings
 from app.models.article import ArticleContent, FeedArticle
@@ -105,7 +106,9 @@ class TestNewsletterFeature:
         assert folder.name == "Newsletters"
 
         # Verify article content was saved
-        result_article = await db_session.execute(select(ArticleContent).where(ArticleContent.title == "Issue 500"))
+        result_article = await db_session.execute(
+            select(ArticleContent).options(undefer_group("content_details")).where(ArticleContent.title == "Issue 500")
+        )
         article_content = result_article.scalar_one_or_none()
         assert article_content is not None
         assert article_content.content == "<p>Awesome Python stuff</p>"
@@ -374,11 +377,12 @@ class TestNewsletterLimitAndFolderStability:
     ):
         """Security: Verify private newsletter articles cannot be previewed by other users (IDOR prevention)."""
         from uuid import uuid4
+
+        from app.main import app
         from app.models.article import FeedArticle
         from app.models.enums import UserRole
         from app.services.user.auth import get_current_user
         from app.typing.user import TokenData
-        from app.main import app
 
         headers = await self._make_pro(db_session, test_user)
         post_res = await async_client.post(
