@@ -60,8 +60,10 @@ services:
   rest:
     mem_limit: ${REST_MEMORY_LIMIT:-256m}
 
+  # Kong's workers need more than 256m under the Supabase route config; a 256m
+  # cap leaves it at 100% and OOM-kills workers in a restart loop.
   kong:
-    mem_limit: ${KONG_MEMORY_LIMIT:-256m}
+    mem_limit: ${KONG_MEMORY_LIMIT:-512m}
 
   supavisor:
     mem_limit: ${SUPAVISOR_MEMORY_LIMIT:-512m}
