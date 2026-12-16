@@ -1,7 +1,6 @@
 import type { Article } from "@infrss/shared"
 import { formatDistanceToNow, parseISO } from "date-fns"
 import { FeedIcon } from "@/components/features/feeds/FeedIcon"
-import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { PrimarySourceBadge } from "./PrimarySourceBadge"
 import Link from "next/link"
@@ -13,7 +12,7 @@ interface ArticleHeaderProps {
     isMobile: boolean
     isRecentlyReadMode: boolean
     toolbar?: React.ReactNode
-    /** True while the title/tags are being translated (or article is loading). */
+    /** True while the title is being translated (or article is loading). */
     isBusy?: boolean
 }
 
@@ -37,32 +36,6 @@ export function ArticleHeader({
               })
         : "Date unknown"
 
-    const processedTags = article.tags
-        ? Array.from(
-              new Set(
-                  article.tags
-                      .flatMap((tag) => tag.split(","))
-                      .map((tag) => {
-                          const decoded = tag
-                              .replace(/&amp;/g, "&")
-                              .replace(/&lt;/g, "<")
-                              .replace(/&gt;/g, ">")
-                              .replace(/&quot;/g, '"')
-                              .replace(/&#39;/g, "'")
-                              .replace(/&apos;/g, "'")
-                              .replace(/&#(\d+);/g, (_, dec) =>
-                                  String.fromCharCode(parseInt(dec, 10))
-                              )
-                              .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) =>
-                                  String.fromCharCode(parseInt(hex, 16))
-                              )
-                          return decoded.trim()
-                      })
-                      .filter(Boolean)
-              )
-          )
-        : []
-
     return (
         <div className="space-y-4 not-prose">
             {/* Feed Link Badge - Show when not in feed-specific view */}
@@ -83,19 +56,6 @@ export function ArticleHeader({
                             {article.feed_title}
                         </span>
                     </Link>
-                    {processedTags.length > 0 && (
-                        <div className="flex items-center gap-2 flex-wrap">
-                            {processedTags.slice(0, 5).map((tag) => (
-                                <Badge
-                                    key={tag}
-                                    variant="accent"
-                                    className="text-xs font-mono font-medium px-3 py-1"
-                                >
-                                    {tag.toLowerCase()}
-                                </Badge>
-                            ))}
-                        </div>
-                    )}
                 </div>
             )}
 

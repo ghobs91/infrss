@@ -24,7 +24,6 @@ export const ARTICLE_ENHANCEMENT_QUERY_KEYS = {
   SUMMARY: 'article-summary',
   TRANSLATION: 'article-translation',
   HIGHLIGHTS: 'article-highlights',
-  LAYMAN_SUMMARY: 'article-layman-summary',
 } as const;
 
 export const CATALOG_QUERY_KEYS = {
@@ -97,8 +96,6 @@ export const queryKeys = {
     [ARTICLE_ENHANCEMENT_QUERY_KEYS.TRANSLATION, articleId, targetLanguage, contentHash] as const,
   highlights: (articleId: string, languageKey: string) =>
     [ARTICLE_ENHANCEMENT_QUERY_KEYS.HIGHLIGHTS, articleId, languageKey] as const,
-  laymanSummary: (articleId: string) =>
-    [ARTICLE_ENHANCEMENT_QUERY_KEYS.LAYMAN_SUMMARY, articleId] as const,
 
   // OPML
   opmlImportStatus: (taskId: string | null) => [RSS_QUERY_KEYS.OPML_IMPORT_STATUS, taskId] as const,

@@ -1,10 +1,9 @@
-import { Chip } from '@components/ui/chip';
 import { FeedIcon } from '@components/ui/feed-icon';
 import { Text } from '@components/ui/text';
 import { useIsDarkMode } from '@hooks/useIsDarkMode';
+import { Article } from '@infrss/shared';
 import { COLORS } from '@lib/constants/colors';
 import { stripHtml } from '@lib/utils/html';
-import { Article } from '@infrss/shared';
 import { useRouter } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -35,28 +34,6 @@ export function ArticleHeader({
   const isDark = useIsDarkMode();
   const colors = COLORS[isDark ? 'dark' : 'light'];
 
-  const processedTags = article.tags
-    ? Array.from(
-        new Set(
-          article.tags
-            .flatMap((tag) => tag.split(','))
-            .map((tag) => {
-              const decoded = tag
-                .replace(/&amp;/g, '&')
-                .replace(/&lt;/g, '<')
-                .replace(/&gt;/g, '>')
-                .replace(/&quot;/g, '"')
-                .replace(/&#39;/g, "'")
-                .replace(/&apos;/g, "'")
-                .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
-                .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-              return decoded.trim();
-            })
-            .filter(Boolean)
-        )
-      )
-    : [];
-
   return (
     <View
       className="mx-6 mb-6 border-b pb-6"
@@ -64,7 +41,7 @@ export function ArticleHeader({
         marginTop: article.image_url ? 24 : insets.top + 80,
         borderBottomColor: colors.divider,
       }}>
-      {/* Source & Tags */}
+      {/* Source */}
       <View className="mb-2 gap-2">
         {!isClipped && feedId ? (
           <Pressable
@@ -100,21 +77,6 @@ export function ArticleHeader({
             <Text size="sm" fontFamily="geist" className="text-grey uppercase tracking-wide">
               {displaySource || 'Unknown Source'}
             </Text>
-          </View>
-        )}
-
-        {/* Article Tags */}
-        {processedTags.length > 0 && (
-          <View className="flex-row flex-wrap gap-2">
-            {processedTags.slice(0, 5).map((tag) => (
-              <Chip
-                key={tag}
-                label={tag.toLowerCase()}
-                variant="filled"
-                size="small"
-                textClassName="font-geist-mono font-medium text-grey"
-              />
-            ))}
           </View>
         )}
       </View>

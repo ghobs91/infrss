@@ -280,12 +280,6 @@ MAX_AI_INPUT_CHARS = 15000  # Maximum characters for AI input
 SUMMARY_TEMPERATURE = 0.2  # Lower than the generic default; extraction wants determinism
 SUMMARY_MAX_OUTPUT_TOKENS = 4000  # Headroom for long features / CJK; not the bottleneck
 
-# Layman Summaries (primary-source plain-language translation)
-LAYMAN_SUMMARY_MAX_INPUT_TOKENS = 3000  # Hard prompt ceiling for dense primary-source documents
-LAYMAN_SUMMARY_MAX_OUTPUT_TOKENS = 800  # JSON with a headline, a few bullets and an impact note
-LAYMAN_SUMMARY_TEMPERATURE = 0.2  # Accurate translation, not creative writing
-LAYMAN_SUMMARY_CHARS_PER_TOKEN = 4  # Rough English approximation used for truncation
-
 
 # Codex Digest
 CODEX_INGEST_WINDOW_HOURS = 24  # Fixed lookback window for v1

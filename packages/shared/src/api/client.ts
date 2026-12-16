@@ -13,7 +13,6 @@ export * from './core';
 export * from './types/common';
 export * from './types/feeds';
 export * from './types/articles';
-export * from './types/layman';
 export * from './types/catalog';
 export * from './types/folders';
 export * from './types/opml';

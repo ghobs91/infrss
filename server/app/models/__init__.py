@@ -1,4 +1,4 @@
-from app.models.article import ArticleContent, ArticleLaymanSummary, FeedArticle, UserEntry
+from app.models.article import ArticleContent, FeedArticle, UserEntry
 from app.models.catalog import CatalogFeed, PrimaryEntity
 from app.models.codex import CodexDigest, CodexPreferences
 from app.models.enums import (
@@ -16,7 +16,6 @@ from app.models.user import AuthUser, Profile
 
 __all__ = [
     "ArticleContent",
-    "ArticleLaymanSummary",
     "FeedArticle",
     "UserEntry",
     "ArticlePriority",
