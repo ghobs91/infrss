@@ -5,44 +5,18 @@ x-server-build: &server-build
   dockerfile: Dockerfile
 
 services:
-  # --- Observability collector (Grafana hosts Loki/Tempo) ---
-  alloy:
-    image: grafana/alloy:v1.19.2
-    container_name: infrss_alloy
-    restart: unless-stopped
-    # Required by Alloy's embedded cAdvisor exporter on a Linux Docker host.
-    privileged: true
-    command:
-      - run
-      - --server.http.listen-addr=0.0.0.0:12345
-      - --storage.path=/var/lib/alloy/data
-      - /etc/alloy/config.alloy
-    volumes:
-      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - alloy-data:/var/lib/alloy/data
-      - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
-      - /:/host/root:ro
-      - /:/rootfs:ro
-      - /var/run:/var/run:rw
-      - /sys:/sys:ro
-      - /var/lib/docker:/var/lib/docker:ro
-      - /dev/disk:/dev/disk:ro
-    environment:
-      - GRAFANA_CLOUD_API_KEY=${GRAFANA_CLOUD_API_KEY:?GRAFANA_CLOUD_API_KEY must be set}
-      - GRAFANA_CLOUD_LOKI_URL=${GRAFANA_CLOUD_LOKI_URL:?GRAFANA_CLOUD_LOKI_URL must be set}
-      - GRAFANA_CLOUD_LOKI_USER=${GRAFANA_CLOUD_LOKI_USER:?GRAFANA_CLOUD_LOKI_USER must be set}
-      - GRAFANA_CLOUD_OTLP_ENDPOINT=${GRAFANA_CLOUD_OTLP_ENDPOINT:?GRAFANA_CLOUD_OTLP_ENDPOINT must be set}
-      - GRAFANA_CLOUD_OTLP_INSTANCE_ID=${GRAFANA_CLOUD_OTLP_INSTANCE_ID:?GRAFANA_CLOUD_OTLP_INSTANCE_ID must be set}
-      - GRAFANA_CLOUD_PROMETHEUS_URL=${GRAFANA_CLOUD_PROMETHEUS_URL:?GRAFANA_CLOUD_PROMETHEUS_URL must be set}
-      - GRAFANA_CLOUD_PROMETHEUS_USER=${GRAFANA_CLOUD_PROMETHEUS_USER:?GRAFANA_CLOUD_PROMETHEUS_USER must be set}
-
   # --- Core Cache & Databases ---
   redis:
     image: redis:alpine
     container_name: infrss_redis
     restart: always
+    command: >-
+      redis-server
+      --save ""
+      --appendonly no
+      --maxmemory ${REDIS_MAXMEMORY:-256mb}
+      --maxmemory-policy volatile-lru
+    mem_limit: ${REDIS_MEMORY_LIMIT:-384m}
     ports:
       - 127.0.0.1:6379:6379
     volumes:
@@ -82,11 +56,30 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    shm_size: ${POSTGRES_SHM_SIZE:-256mb}
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-2g}
+    command:
+      - "postgres"
+      - "-c"
+      - "config_file=/etc/postgresql/postgresql.conf"
+      - "-c"
+      - "log_min_messages=fatal"
+      - "-c"
+      - "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}"
+      - "-c"
+      - "work_mem=${POSTGRES_WORK_MEM:-8MB}"
+      - "-c"
+      - "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-64MB}"
+      - "-c"
+      - "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-512MB}"
+      - "-c"
+      - "max_connections=${POSTGRES_MAX_CONNECTIONS:-100}"
 
   supavisor:
     image: supabase/supavisor:2.7.4
     container_name: supabase-pooler
     restart: unless-stopped
+    mem_limit: ${SUPAVISOR_MEMORY_LIMIT:-512m}
     ports:
       - 127.0.0.1:5432:5432
       - 127.0.0.1:6543:6543
@@ -137,12 +130,16 @@ services:
     image: getmeili/meilisearch:v1.16
     container_name: infrss_meilisearch
     restart: always
+    mem_limit: ${MEILISEARCH_MEMORY_LIMIT:-1g}
     volumes:
       - meilisearch-data:/meili_data
     environment:
       - MEILI_ENV=production
       - MEILI_MASTER_KEY=${MEILISEARCH_MASTER_KEY}
       - MEILI_HTTP_ADDR=0.0.0.0:7700
+      - MEILI_NO_ANALYTICS=true
+      - MEILI_MAX_INDEXING_MEMORY=${MEILI_MAX_INDEXING_MEMORY:-512Mb}
+      - MEILI_MAX_INDEXING_THREADS=${MEILI_MAX_INDEXING_THREADS:-2}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:7700/health"]
       interval: 10s
@@ -154,6 +151,7 @@ services:
     image: kong:2.8.1
     container_name: supabase-kong
     restart: unless-stopped
+    mem_limit: ${KONG_MEMORY_LIMIT:-256m}
     ports:
       - 127.0.0.1:18000:8000/tcp
       - 127.0.0.1:8443:8443/tcp
@@ -184,11 +182,13 @@ services:
       dockerfile: Dockerfile
     container_name: supabase-templates-server
     restart: unless-stopped
+    mem_limit: ${TEMPLATES_MEMORY_LIMIT:-64m}
 
   auth:
     image: supabase/gotrue:v2.172.1
     container_name: supabase-auth
     restart: unless-stopped
+    mem_limit: ${AUTH_MEMORY_LIMIT:-256m}
     depends_on:
       db:
         condition: service_healthy
@@ -249,6 +249,7 @@ services:
     image: postgrest/postgrest:v12.2.12
     container_name: supabase-rest
     restart: unless-stopped
+    mem_limit: ${REST_MEMORY_LIMIT:-256m}
     depends_on:
       db:
         condition: service_healthy
@@ -263,12 +264,11 @@ services:
     image: supabase/storage-api:v1.33.5
     container_name: supabase-storage
     restart: unless-stopped
+    mem_limit: ${STORAGE_MEMORY_LIMIT:-256m}
     depends_on:
       db:
         condition: service_healthy
       rest:
-        condition: service_started
-      imgproxy:
         condition: service_started
     environment:
       ANON_KEY: ${ANON_KEY}
@@ -282,8 +282,8 @@ services:
       TENANT_ID: stub
       REGION: stub
       GLOBAL_S3_BUCKET: stub
-      ENABLE_IMAGE_TRANSFORMATION: "true"
-      IMGPROXY_URL: http://imgproxy:5001
+      # Favicons are already normalized to PNG when uploaded; imgproxy only adds memory.
+      ENABLE_IMAGE_TRANSFORMATION: "false"
     volumes:
       - storage-data:/var/lib/storage:z
     healthcheck:
@@ -294,115 +294,6 @@ services:
       # storage-api migrates the DB before it listens; without a grace window the 3 x 5s
       # probes expire ~30s in and api (gated on storage: service_healthy) never starts.
       start_period: 120s
-
-  imgproxy:
-    image: darthsim/imgproxy:v3.30.1
-    container_name: supabase-imgproxy
-    restart: unless-stopped
-    environment:
-      IMGPROXY_BIND: ":5001"
-      IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
-      IMGPROXY_USE_ETAG: "true"
-      IMGPROXY_ENABLE_WEBP_DETECTION: "true"
-
-  # --- Observability Stack ---
-  vector:
-    image: timberio/vector:0.28.1-alpine
-    container_name: supabase-vector
-    restart: unless-stopped
-    volumes:
-      - ../supabase/volumes/logs/vector.yml:/etc/vector/vector.yml:ro,z
-      - ${DOCKER_SOCKET_LOCATION}:/var/run/docker.sock:ro,z
-    environment:
-      LOGFLARE_API_KEY: ${LOGFLARE_API_KEY}
-    command: ["--config", "/etc/vector/vector.yml"]
-    security_opt:
-      - "label=disable"
-
-  meta:
-    image: supabase/postgres-meta:v0.89.0
-    container_name: supabase-meta
-    restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
-      analytics:
-        condition: service_healthy
-    environment:
-      PG_META_PORT: 8080
-      PG_META_DB_HOST: db
-      PG_META_DB_PORT: 5432
-      PG_META_DB_NAME: postgres
-      PG_META_DB_USER: supabase_admin
-      PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
-
-  analytics:
-    image: supabase/logflare:1.10.0
-    container_name: supabase-analytics
-    restart: unless-stopped
-    ports:
-      - 127.0.0.1:4000:4000
-    environment:
-      LOGFLARE_NODE_HOST: 127.0.0.1
-      DB_USERNAME: supabase_admin
-      DB_DATABASE: _supabase
-      DB_HOSTNAME: db
-      DB_PORT: 5432
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
-      DB_SCHEMA: _analytics
-      LOGFLARE_API_KEY: ${LOGFLARE_API_KEY}
-      LOGFLARE_SINGLE_TENANT: "true"
-      LOGFLARE_SUPABASE_MODE: "true"
-      LOGFLARE_MIN_CLUSTER_SIZE: 1
-      POSTGRES_BACKEND_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@db:5432/_supabase
-      POSTGRES_BACKEND_SCHEMA: _analytics
-      LOGFLARE_FEATURE_FLAG_OVERRIDE: multibackend=true
-      # BigQuery Backend mappings for Logflare
-      GOOGLE_PROJECT_ID: ${GOOGLE_PROJECT_ID:-}
-      GOOGLE_PROJECT_NUMBER: ${GOOGLE_PROJECT_NUMBER:-}
-    healthcheck:
-      test: ["CMD", "curl", "http://localhost:4000/health"]
-      timeout: 5s
-      interval: 5s
-      retries: 10
-    depends_on:
-      db:
-        condition: service_healthy
-
-  studio:
-    image: supabase/studio:2025.05.19-sha-3487831
-    container_name: supabase-studio
-    restart: unless-stopped
-    environment:
-      HOSTNAME: 0.0.0.0
-      STUDIO_PG_META_URL: http://meta:8080
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      DEFAULT_ORGANIZATION_NAME: ${STUDIO_DEFAULT_ORGANIZATION:-Infrss}
-      DEFAULT_PROJECT_NAME: ${STUDIO_DEFAULT_PROJECT:-Infrss}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      SUPABASE_URL: http://kong:8000
-      SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
-      SUPABASE_ANON_KEY: ${ANON_KEY}
-      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
-      AUTH_JWT_SECRET: ${JWT_SECRET}
-      LOGFLARE_API_KEY: ${LOGFLARE_API_KEY}
-      LOGFLARE_URL: http://analytics:4000
-      NEXT_PUBLIC_ENABLE_LOGS: "true"
-      NEXT_ANALYTICS_BACKEND_PROVIDER: postgres
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://localhost:3000/api/platform/profile').then((r) => {if (r.status !== 200) throw new Error(r.status)})",
-        ]
-      timeout: 10s
-      interval: 5s
-      retries: 3
-    depends_on:
-      analytics:
-        condition: service_healthy
 
   # --- Infrss Python Backend ---
   api:
@@ -415,7 +306,8 @@ services:
              python scripts/init_meilisearch.py &&
              python scripts/init_storage.py &&
              python scripts/seed_catalog.py &&
-             opentelemetry-instrument uvicorn app.main:app --host 0.0.0.0 --port 8008"
+             uvicorn app.main:app --host 0.0.0.0 --port 8008"
+    mem_limit: ${API_MEMORY_LIMIT:-768m}
     depends_on:
       redis:
         condition: service_healthy
@@ -457,12 +349,6 @@ services:
       - MEILISEARCH_INDEX_NAME=feeds
       - ENVIRONMENT=production
       - PYTHONUNBUFFERED=1
-      - OTEL_SERVICE_NAME=infrss-api
-      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,service.namespace=infrss
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318
-      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-      - OTEL_METRICS_EXPORTER=none
-      - OTEL_LOGS_EXPORTER=none
       - INBOUND_WEBHOOK_SECRET=${INBOUND_WEBHOOK_SECRET}
       # Browser origin allowed by CORSMiddleware; the app default "*" allows any site
       - CORS_ORIGIN=${SITE_URL}
@@ -492,7 +378,13 @@ services:
     pull_policy: never
     container_name: infrss_worker
     restart: always
-    command: opentelemetry-instrument taskiq worker app.core.taskiq_app:broker app.workers.registry --max-async-tasks 200
+    mem_limit: ${WORKER_MEMORY_LIMIT:-1536m}
+    command: taskiq worker app.core.taskiq_app:broker app.workers.registry --max-async-tasks ${WORKER_MAX_ASYNC_TASKS:-20}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       # Image exists and migrations have run before tasks touch the schema
       api:
@@ -518,12 +410,6 @@ services:
       - MEILISEARCH_INDEX_NAME=feeds
       - ENVIRONMENT=production
       - PYTHONUNBUFFERED=1
-      - OTEL_SERVICE_NAME=infrss-worker
-      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,service.namespace=infrss
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318
-      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-      - OTEL_METRICS_EXPORTER=none
-      - OTEL_LOGS_EXPORTER=none
       
       # AI configuration: Gemini for the LLM (digest, summaries, translations,
       # enrichment), OpenAI for embeddings (Meilisearch feed search embedder)
@@ -540,7 +426,13 @@ services:
     pull_policy: never
     container_name: infrss_scheduler
     restart: always
-    command: opentelemetry-instrument taskiq scheduler app.core.taskiq_app:scheduler app.workers.registry
+    mem_limit: ${SCHEDULER_MEMORY_LIMIT:-384m}
+    command: taskiq scheduler app.core.taskiq_app:scheduler app.workers.registry
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       api:
         condition: service_healthy
@@ -561,12 +453,6 @@ services:
       - MEILISEARCH_INDEX_NAME=feeds
       - ENVIRONMENT=production
       - PYTHONUNBUFFERED=1
-      - OTEL_SERVICE_NAME=infrss-scheduler
-      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,service.namespace=infrss
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318
-      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-      - OTEL_METRICS_EXPORTER=none
-      - OTEL_LOGS_EXPORTER=none
       
       # AI configuration: Gemini for the LLM (digest, summaries, translations,
       # enrichment), OpenAI for embeddings (Meilisearch feed search embedder)
@@ -579,7 +465,6 @@ services:
       - OPENAI_EMBEDDING_DIMENSIONS=${OPENAI_EMBEDDING_DIMENSIONS:-768}
 
 volumes:
-  alloy-data:
   redis-data:
   meilisearch-data:
   db-config:

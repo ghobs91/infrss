@@ -31,6 +31,44 @@ x-server-env: &server-env
   CORS_ORIGIN: ${WEB_URL}
 
 services:
+  # Memory caps for the vendored Supabase sidecars. Compose merges these maps onto
+  # docker/supabase/docker-compose.yml; the limits are generous headroom for a small
+  # self-host but stop an unbounded sidecar from starving the host.
+  db:
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-2g}
+    shm_size: ${POSTGRES_SHM_SIZE:-256mb}
+    command:
+      - "postgres"
+      - "-c"
+      - "config_file=/etc/postgresql/postgresql.conf"
+      - "-c"
+      - "log_min_messages=fatal"
+      - "-c"
+      - "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}"
+      - "-c"
+      - "work_mem=${POSTGRES_WORK_MEM:-8MB}"
+      - "-c"
+      - "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-64MB}"
+      - "-c"
+      - "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-512MB}"
+      - "-c"
+      - "max_connections=${POSTGRES_MAX_CONNECTIONS:-100}"
+
+  auth:
+    mem_limit: ${AUTH_MEMORY_LIMIT:-256m}
+
+  rest:
+    mem_limit: ${REST_MEMORY_LIMIT:-256m}
+
+  kong:
+    mem_limit: ${KONG_MEMORY_LIMIT:-256m}
+
+  supavisor:
+    mem_limit: ${SUPAVISOR_MEMORY_LIMIT:-512m}
+
+  imgproxy:
+    mem_limit: ${IMGPROXY_MEMORY_LIMIT:-128m}
+
   # Override of the vendored supabase/docker-compose.yml service (Compose merges healthcheck
   # keys across -f files, so test/interval/retries stay upstream's). storage-api runs its
   # tenant migrations against Postgres before it listens on :5000, and upstream sets no
@@ -38,6 +76,10 @@ services:
   # unhealthy. On a first `launch.sh`, image builds saturate the disk, storage loses that
   # race, and every app service gated on `storage: service_healthy` is left in Created.
   storage:
+    mem_limit: ${STORAGE_MEMORY_LIMIT:-256m}
+    environment:
+      # Favicons are already normalized to PNG before upload.
+      ENABLE_IMAGE_TRANSFORMATION: "false"
     healthcheck:
       start_period: 120s
 
@@ -45,6 +87,13 @@ services:
     image: redis:alpine
     container_name: infrss_redis
     restart: always
+    command: >-
+      redis-server
+      --save ""
+      --appendonly no
+      --maxmemory ${REDIS_MAXMEMORY:-256mb}
+      --maxmemory-policy volatile-lru
+    mem_limit: ${REDIS_MEMORY_LIMIT:-384m}
     ports:
       - 127.0.0.1:6379:6379
     volumes:
@@ -60,6 +109,7 @@ services:
     image: getmeili/meilisearch:v1.16
     container_name: infrss_meilisearch
     restart: always
+    mem_limit: ${MEILISEARCH_MEMORY_LIMIT:-1g}
     ports:
       - "7700:7700"
     volumes:
@@ -71,6 +121,9 @@ services:
       - MEILI_ENV=${MEILI_ENV:-production}
       - MEILI_MASTER_KEY=${MEILISEARCH_MASTER_KEY}
       - MEILI_HTTP_ADDR=0.0.0.0:7700
+      - MEILI_NO_ANALYTICS=true
+      - MEILI_MAX_INDEXING_MEMORY=${MEILI_MAX_INDEXING_MEMORY:-512Mb}
+      - MEILI_MAX_INDEXING_THREADS=${MEILI_MAX_INDEXING_THREADS:-2}
     dns:
       - 8.8.8.8
       - 1.1.1.1
@@ -97,6 +150,7 @@ services:
         NEXT_PUBLIC_MEILISEARCH_SEARCH_KEY: ${MEILISEARCH_SEARCH_KEY}
     container_name: infrss_web
     restart: unless-stopped
+    mem_limit: ${WEB_MEMORY_LIMIT:-512m}
     extra_hosts:
       - "host.docker.internal:host-gateway"
       - "localhost:host-gateway"
@@ -117,6 +171,7 @@ services:
     build: *server-build
     container_name: infrss_api
     restart: unless-stopped
+    mem_limit: ${API_MEMORY_LIMIT:-768m}
     command: >
       sh -c "alembic upgrade head &&
              python scripts/init_meilisearch.py &&
@@ -163,12 +218,11 @@ services:
     pull_policy: never
     container_name: infrss_worker
     restart: unless-stopped
+    mem_limit: ${WORKER_MEMORY_LIMIT:-1536m}
     # --max-async-tasks bounds simultaneous worker tasks, and therefore the worker's Supavisor
-    # client connections (each task uses short-lived NullPool sessions). Keep it well under
-    # POOLER_MAX_CLIENT_CONN (100) so the API's session-mode pool still fits: a large OPML import
-    # fans out one task per feed, and 200 let a 140-feed import exhaust the pooler
-    # ("Max client connections reached").
-    command: taskiq worker app.core.taskiq_app:broker app.workers.registry --max-async-tasks 50
+    # client connections (each task uses short-lived NullPool sessions) and peak fetch memory.
+    # Keep it well under POOLER_MAX_CLIENT_CONN (100) so the API's session-mode pool still fits.
+    command: taskiq worker app.core.taskiq_app:broker app.workers.registry --max-async-tasks ${WORKER_MAX_ASYNC_TASKS:-20}
     depends_on:
       redis:
         condition: service_healthy
@@ -185,6 +239,11 @@ services:
     env_file: *server-env-file
     environment:
       <<: *server-env
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   scheduler:
     profiles: ["app"]
@@ -192,6 +251,7 @@ services:
     pull_policy: never
     container_name: infrss_scheduler
     restart: unless-stopped
+    mem_limit: ${SCHEDULER_MEMORY_LIMIT:-384m}
     command: taskiq scheduler app.core.taskiq_app:scheduler app.workers.registry
     depends_on:
       redis:
@@ -213,6 +273,7 @@ services:
     image: browserless/chrome
     container_name: infrss_browserless
     restart: always
+    mem_limit: ${BROWSERLESS_MEMORY_LIMIT:-1g}
     ulimits:
       core:
         hard: 0
@@ -230,6 +291,7 @@ services:
     image: diygod/rsshub
     container_name: infrss_rsshub
     restart: always
+    mem_limit: ${RSSHUB_MEMORY_LIMIT:-512m}
     ports:
       - "1200:1200"
     depends_on:
